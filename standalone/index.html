@@ -34,6 +34,10 @@
         body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
         #app { position: fixed; inset: 0; padding: 8px; }
         .standalone-title { font-weight: 700; margin-right: 4px; color: var(--text-strong); white-space: nowrap; }
+        @media (max-width: 600px) {
+            #app { padding: 4px; }
+            .standalone-title { display: none; }
+        }
     </style>
 </head>
 <body>

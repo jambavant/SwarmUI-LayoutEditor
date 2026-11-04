@@ -21,6 +21,9 @@
     let SNAP_SCREEN_PX = 7;
     let GRID = 16;
     let MIN_DRAW_SCREEN_PX = 6;
+    let DOUBLE_TAP_MS = 400;
+    // The canvas area (layers, canvas, inspector) never gets shorter than this when bottom fields grow.
+    let MIN_MAIN_PX = 240;
 
     function storageGet(key, fallback) {
         try {
@@ -79,6 +82,17 @@
         return e;
     }
 
+    /** Grows a textarea to fit its text (never shrinks it, so a manual resize sticks); CSS max-height caps it. */
+    function autoGrow(ta, room) {
+        if (!ta.isConnected || !ta.offsetParent || ta.dataset.manualHeight) {
+            return;
+        }
+        let max = Math.min(parseFloat(getComputedStyle(ta).maxHeight) || Infinity, ta.clientHeight + (room == null ? Infinity : room));
+        if (ta.scrollHeight > ta.clientHeight && ta.clientHeight < max) {
+            ta.style.height = `${Math.min(ta.scrollHeight + ta.offsetHeight - ta.clientHeight, max)}px`;
+        }
+    }
+
     function isTypingTarget(t) {
         if (!t) {
             return false;
@@ -104,7 +118,7 @@
                 isActive() { return true; },
                 extraToolbar() { }
             }, host || {});
-            this.prefs = Object.assign({ snap: true, grid: true, targetMp: 1.05, jsonOpen: false, underlayOpacity: 0.5 }, storageGet(STORAGE_PREFS, {}));
+            this.prefs = Object.assign({ snap: true, grid: true, baseSide: 1024, jsonOpen: false, underlayOpacity: 0.5 }, storageGet(STORAGE_PREFS, {}));
             this.model = LE.normalizeModel(storageGet(STORAGE_AUTOSAVE, null) || LE.newModel('moss'));
             this.selectedId = null;
             this.drawType = 'object';
@@ -116,6 +130,19 @@
             this.keepSeed = false;
             this.drag = null;
             this.scale = 1;
+            // Touch: "Multi" mode stands in for Ctrl (tap adds to the selection, drag on empty canvas selects a rectangle).
+            this.multiMode = false;
+            this.lastTap = null;
+            delete this.prefs.bottomH; // older builds had a bottom divider
+            if (this.prefs.targetMp) {
+                // Older builds chose a target megapixel count instead of a side length.
+                this.prefs.baseSide = this.prefs.targetMp > 1.8 ? 1440 : this.prefs.targetMp > 1.2 ? 1280 : 1024;
+                delete this.prefs.targetMp;
+            }
+            if (!LE.BASE_SIDES.some(b => b[0] == this.prefs.baseSide)) {
+                this.prefs.baseSide = 1024;
+            }
+            this.lastPointerType = window.matchMedia && window.matchMedia('(hover: none)').matches ? 'touch' : 'mouse';
             this.buildDom();
             this.bindGlobalKeys();
             this.renderAll();
@@ -276,11 +303,11 @@
             for (let a of LE.ASPECTS) {
                 this.aspectSelect.appendChild(el('option', { value: a, text: a }));
             }
-            this.mpSelect = el('select', { class: 'le-select', title: 'Target size for aspect presets', onchange: () => { this.prefs.targetMp = parseFloat(this.mpSelect.value); this.savePrefs(); this.onAspectChange(); } });
-            for (let mp of [[1.05, '≈1 MP'], [1.5, '≈1.5 MP'], [2.1, '≈2 MP']]) {
-                this.mpSelect.appendChild(el('option', { value: mp[0], text: mp[1] }));
+            this.mpSelect = el('select', { class: 'le-select', title: 'Image size for the aspect presets. ≈1 MP gives the usual SDXL/Flux sizes, e.g. 1216×832 for 3:2', onchange: () => { this.prefs.baseSide = parseInt(this.mpSelect.value); this.savePrefs(); this.onAspectChange(); } });
+            for (let [side, label] of LE.BASE_SIDES) {
+                this.mpSelect.appendChild(el('option', { value: side, text: label }));
             }
-            this.mpSelect.value = String(this.prefs.targetMp);
+            this.mpSelect.value = String(this.prefs.baseSide);
             this.widthInput = el('input', { class: 'le-num', type: 'number', min: 256, max: 4096, step: 16, title: 'Width (px)', onchange: () => this.onSizeInput() });
             this.heightInput = el('input', { class: 'le-num', type: 'number', min: 256, max: 4096, step: 16, title: 'Height (px)', onchange: () => this.onSizeInput() });
             this.mpBadge = el('span', { class: 'le-badge' });
@@ -301,16 +328,32 @@
             this.optionsButton = el('button', { class: 'le-btn', title: 'Format options', onclick: e => this.openOptionsMenu(e) }, 'Options ▾');
             this.hostTools = el('div', { class: 'le-host-tools' });
             this.applyButton = el('button', { class: 'le-btn le-primary-outline', title: this.host.mode == 'swarm' ? 'Write the layout into the prompt and close' : 'Copy the prompt to the clipboard', onclick: () => this.doApply() }, this.host.applyLabel);
+            // Checks live behind a status badge (✔ / ⚠ 2 / ✖ 1) that opens the list.
+            this.checksButton = el('button', { class: 'le-btn le-checks-btn', title: 'Checks: problems in the layout', onclick: e => this.openChecksMenu(e) });
+            this.hostTools.appendChild(this.checksButton);
             this.hostTools.appendChild(this.applyButton);
             this.host.extraToolbar(this.hostTools);
+            // Small screens: the less-used tools hide behind this toggle (see .le-secondary in the CSS).
+            this.moreButton = el('button', {
+                class: 'le-btn le-icon le-more', title: 'More tools: format, size, snapping, underlay', 'aria-expanded': 'false',
+                onclick: () => {
+                    let open = this.root.classList.toggle('le-tools-open');
+                    this.moreButton.setAttribute('aria-expanded', String(open));
+                    this.moreButton.classList.toggle('le-active', open);
+                }
+            }, '⋯');
+            this.multiButton = el('button', {
+                class: 'le-btn le-multi', title: 'Multi-select: tap boxes to add or remove them, drag on empty canvas to select a rectangle (like Ctrl)',
+                onclick: () => this.setMultiMode(!this.multiMode)
+            }, 'Multi');
 
             let toolbar = el('div', { class: 'le-toolbar' }, [
-                el('div', { class: 'le-group' }, [this.formatSelect]),
-                el('div', { class: 'le-group' }, [this.aspectSelect, this.mpSelect, this.widthInput, el('span', { class: 'le-x', text: '×' }), this.heightInput, this.mpBadge]),
-                el('div', { class: 'le-group' }, [this.addBoxButton, this.typeButtons]),
-                el('div', { class: 'le-group' }, [this.snapToggle, this.gridToggle]),
-                el('div', { class: 'le-group' }, [this.underlayButton, this.underlayOpacity, this.underlayInput]),
-                el('div', { class: 'le-group' }, [this.undoButton, this.redoButton, this.layoutsButton, this.optionsButton]),
+                el('div', { class: 'le-group le-secondary' }, [this.formatSelect]),
+                el('div', { class: 'le-group le-secondary' }, [this.aspectSelect, this.mpSelect, this.widthInput, el('span', { class: 'le-x', text: '×' }), this.heightInput, this.mpBadge]),
+                el('div', { class: 'le-group' }, [this.addBoxButton, this.typeButtons, this.multiButton]),
+                el('div', { class: 'le-group le-secondary' }, [this.snapToggle, this.gridToggle]),
+                el('div', { class: 'le-group le-secondary' }, [this.underlayButton, this.underlayOpacity, this.underlayInput]),
+                el('div', { class: 'le-group' }, [this.undoButton, this.redoButton, this.layoutsButton, this.optionsButton, this.moreButton]),
                 el('div', { class: 'le-spacer' }),
                 this.hostTools
             ]);
@@ -362,9 +405,10 @@
             this.inspector = el('div', { class: 'le-panel le-inspector' });
 
             // Bottom: scene + issues + JSON
-            this.sceneCaption = el('textarea', { class: 'le-textarea', rows: 2, oninput: () => { this.model.scene.caption = this.sceneCaption.value; this.changed(true); } });
+            this.sceneCaption = el('textarea', { class: 'le-textarea le-autogrow le-scene-caption', rows: 2, oninput: () => { this.model.scene.caption = this.sceneCaption.value; autoGrow(this.sceneCaption, this.growRoom(this.sceneCaption)); this.updateScenePreview(); this.changed(true); } });
             this.metaChips = el('div', { class: 'le-chips' });
             this.issuesList = el('div', { class: 'le-issues' });
+
             this.jsonText = el('textarea', { class: 'le-textarea le-mono', rows: 6, spellcheck: 'false', oninput: () => this.onJsonInput() });
             this.jsonError = el('div', { class: 'le-json-error' });
             this.jsonDetails = el('details', { class: 'le-json', ontoggle: () => { this.prefs.jsonOpen = this.jsonDetails.open; this.savePrefs(); } }, [
@@ -372,32 +416,209 @@
                     el('span', { text: 'Prompt JSON' }),
                     el('span', { class: 'le-hint', text: ' (live; edit or paste a layout here to load it)' })
                 ]),
+                this.makeGrip(this.jsonText, 'jsonH', true),
                 this.jsonText,
+                this.makeGrip(this.jsonText, 'jsonH', false, 'le-grip-stacked'),
                 el('div', { class: 'le-row' }, [
                     el('button', { class: 'le-btn', onclick: () => this.copyPrompt() }, 'Copy'),
                     this.jsonError
                 ])
             ]);
             this.jsonDetails.open = !!this.prefs.jsonOpen;
-            this.sceneLabel = el('div', { class: 'le-label' });
+            this.sceneLabel = el('span', { class: 'le-label' });
+            this.scenePreview = el('span', { class: 'le-hint le-scene-preview' });
+            // Collapsible like Prompt JSON; collapsed, the header shows the start of the caption.
+            this.sceneDetails = el('details', { class: 'le-scene', ontoggle: () => { this.prefs.sceneOpen = this.sceneDetails.open; this.savePrefs(); } }, [
+                el('summary', {}, [this.sceneLabel, this.scenePreview]),
+                this.makeGrip(this.sceneCaption, 'sceneH', true),
+                this.sceneCaption,
+                this.makeGrip(this.sceneCaption, 'sceneH', false, 'le-grip-stacked'),
+                this.metaChips
+            ]);
+            this.sceneDetails.open = this.prefs.sceneOpen !== false;
             let bottom = el('div', { class: 'le-bottom' }, [
-                el('div', { class: 'le-scene' }, [this.sceneLabel, this.sceneCaption, this.metaChips]),
-                el('div', { class: 'le-side' }, [
-                    el('div', { class: 'le-label', text: 'Checks' }),
-                    this.issuesList
-                ]),
+                this.sceneDetails,
                 this.jsonDetails
             ]);
 
             this.toastEl = el('div', { class: 'le-toast' });
             this.menuEl = null;
+            // Drag dividers between the zones; sizes are kept in prefs, double-click resets one.
+            this.bottomPanel = bottom;
+            this.mainArea = el('div', { class: 'le-main' }, [
+                layers,
+                this.makeSplitter('leftW', 'le-split-v le-split-left'),
+                center,
+                this.makeSplitter('rightW', 'le-split-v le-split-right'),
+                this.inspector
+            ]);
             r.appendChild(toolbar);
-            r.appendChild(el('div', { class: 'le-main' }, [layers, center, this.inspector]));
+            r.appendChild(this.mainArea);
             r.appendChild(bottom);
             r.appendChild(this.toastEl);
+            this.applyPanelSizes();
 
             this.resizeObserver = new ResizeObserver(() => this.layoutStage());
             this.resizeObserver.observe(this.stageWrap);
+        }
+
+        // ------------------------------------------------------------ resizable zones
+
+        /** Applies the saved panel sizes (layers width, inspector width, bottom height). */
+        applyPanelSizes() {
+            let r = this.root.style;
+            for (let [key, prop] of [['leftW', '--le-left-w'], ['rightW', '--le-right-w']]) {
+                if (this.prefs[key]) {
+                    r.setProperty(prop, `${this.prefs[key]}px`);
+                }
+                else {
+                    r.removeProperty(prop);
+                }
+            }
+        }
+
+        /**
+         * How many px a field in the bottom panel may still grow: the canvas area keeps at least MIN_MAIN_PX.
+         * Fields in the inspector or on phones (where the editor scrolls as one page) are not limited by this.
+         */
+        growRoom(ta) {
+            if (!this.bottomPanel.contains(ta) || this.isStacked()) {
+                return Infinity;
+            }
+            if (this.root.scrollHeight > this.root.clientHeight + 1) {
+                // The window is already too short for the minimum layout and the editor scrolls: growing is harmless.
+                return Infinity;
+            }
+            return Math.max(0, this.mainArea.getBoundingClientRect().height - MIN_MAIN_PX);
+        }
+
+        /** True when the small-screen layout (one scrolling column) is active. */
+        isStacked() {
+            return getComputedStyle(this.mainArea).gridTemplateAreas.includes('center');
+        }
+
+        /**
+         * A drag bar under a text field that sets its height (mouse or touch), kept in prefs under `key`.
+         * Double-click resets the field to its automatic height.
+         */
+        makeGrip(ta, key, above, extraClass) {
+            let apply = () => {
+                if (this.prefs[key]) {
+                    ta.style.height = `${this.prefs[key]}px`;
+                    ta.dataset.manualHeight = '1';
+                }
+                else {
+                    ta.style.height = '';
+                    delete ta.dataset.manualHeight;
+                    requestAnimationFrame(() => autoGrow(ta, this.growRoom(ta)));
+                }
+            };
+            apply();
+            // Fields in the bottom panel get their bar above them (the panel grows upward: drag up to enlarge).
+            // On small screens the editor scrolls as one page, so they use a bar below instead (see the CSS).
+            let grip = el('div', { class: 'le-grip' + (above ? ' le-grip-above' : '') + (extraClass ? ' ' + extraClass : ''), role: 'separator', 'aria-orientation': 'horizontal', title: 'Drag to resize. Double-click to reset.' });
+            grip.addEventListener('dblclick', () => {
+                delete this.prefs[key];
+                this.savePrefs();
+                apply();
+            });
+            grip.addEventListener('pointerdown', e => {
+                if (e.button != 0) {
+                    return;
+                }
+                e.preventDefault();
+                let startH = ta.offsetHeight, startY = e.clientY;
+                // Growing stops where the canvas would get too small, so panels never overlap.
+                let maxH = Math.min(startH + this.growRoom(ta), Math.max(startH, window.innerHeight * 0.8));
+                grip.classList.add('le-active');
+                grip.setPointerCapture(e.pointerId);
+                let move = ev => {
+                    let dy = (ev.clientY - startY) * (above ? -1 : 1);
+                    this.prefs[key] = Math.round(LE.clamp(startH + dy, 36, Math.max(36, maxH)));
+                    apply();
+                };
+                let up = () => {
+                    grip.classList.remove('le-active');
+                    grip.removeEventListener('pointermove', move);
+                    grip.removeEventListener('pointerup', up);
+                    grip.removeEventListener('pointercancel', up);
+                    this.savePrefs();
+                };
+                grip.addEventListener('pointermove', move);
+                grip.addEventListener('pointerup', up);
+                grip.addEventListener('pointercancel', up);
+            });
+            return grip;
+        }
+
+        /** Shows the start of the scene caption next to its title (visible while the section is collapsed). */
+        updateScenePreview() {
+            let text = this.model.scene.caption.trim().replace(/\s+/g, ' ');
+            this.scenePreview.textContent = text ? (text.length > 120 ? text.substring(0, 120) + '…' : text) : '(empty)';
+        }
+
+        /** Puts every panel back to its standard size and opens the scene caption. */
+        resetPanels() {
+            for (let key of ['leftW', 'rightW', 'checksW', 'sceneH', 'jsonH', 'captionH', 'textH']) {
+                delete this.prefs[key];
+            }
+            this.prefs.sceneOpen = true;
+            this.sceneDetails.open = true;
+            this.savePrefs();
+            this.applyPanelSizes();
+            for (let ta of this.root.querySelectorAll('textarea[data-manual-height]')) {
+                ta.style.height = '';
+                delete ta.dataset.manualHeight;
+            }
+            this.renderInspector();
+            requestAnimationFrame(() => autoGrow(this.sceneCaption, this.growRoom(this.sceneCaption)));
+            this.toast('Panels reset to their standard sizes.');
+        }
+
+        /** A drag divider that resizes one zone: 'leftW' (layers) or 'rightW' (inspector). */
+        makeSplitter(key, cls) {
+            let vertical = true;
+            let split = el('div', {
+                class: 'le-split ' + cls, role: 'separator', 'aria-orientation': vertical ? 'vertical' : 'horizontal',
+                title: 'Drag to resize. Double-click to reset.'
+            });
+            split.addEventListener('dblclick', () => {
+                delete this.prefs[key];
+                this.savePrefs();
+                this.applyPanelSizes();
+            });
+            split.addEventListener('pointerdown', e => {
+                if (e.button != 0) {
+                    return;
+                }
+                e.preventDefault();
+                let target = key == 'leftW' ? this.mainArea.querySelector('.le-layers') : this.inspector;
+                let startSize = vertical ? target.getBoundingClientRect().width : target.getBoundingClientRect().height;
+                let startPos = vertical ? e.clientX : e.clientY;
+                let total = vertical ? this.mainArea.clientWidth : this.root.clientHeight;
+                // Growing the layers moves right, growing the inspector or the bottom panel moves left / up.
+                let sign = key == 'leftW' ? 1 : -1;
+                let min = vertical ? 120 : 130;
+                let max = vertical ? total * 0.45 : total - 260;
+                split.classList.add('le-active');
+                split.setPointerCapture(e.pointerId);
+                let move = ev => {
+                    let pos = vertical ? ev.clientX : ev.clientY;
+                    this.prefs[key] = Math.round(LE.clamp(startSize + sign * (pos - startPos), min, Math.max(min, max)));
+                    this.applyPanelSizes();
+                };
+                let up = () => {
+                    split.classList.remove('le-active');
+                    split.removeEventListener('pointermove', move);
+                    split.removeEventListener('pointerup', up);
+                    split.removeEventListener('pointercancel', up);
+                    this.savePrefs();
+                };
+                split.addEventListener('pointermove', move);
+                split.addEventListener('pointerup', up);
+                split.addEventListener('pointercancel', up);
+            });
+            return split;
         }
 
         // ------------------------------------------------------------ rendering
@@ -410,11 +631,11 @@
             this.widthInput.value = m.width;
             this.heightInput.value = m.height;
             let aspect = LE.describeAspect(m.width, m.height);
-            let presetDims = LE.ASPECTS.includes(aspect) ? LE.dimsForAspect(aspect, this.prefs.targetMp) : null;
+            let presetDims = LE.ASPECTS.includes(aspect) ? LE.dimsForAspect(aspect, this.prefs.baseSide) : null;
             this.aspectSelect.value = presetDims && presetDims.width == m.width && presetDims.height == m.height ? aspect : 'custom';
             let mp = LE.megapixels(m);
             this.mpBadge.textContent = `${aspect} · ${mp.toFixed(2)} MP`;
-            this.mpBadge.className = 'le-badge ' + (mp < 0.25 || mp > 4 ? 'le-bad' : (mp < 0.95 || mp > 2.1 ? 'le-warn' : 'le-ok'));
+            this.mpBadge.className = 'le-badge ' + (mp < 0.25 || mp > 4 ? 'le-bad' : (mp < 0.9 || mp > 2.1 ? 'le-warn' : 'le-ok'));
             this.snapToggle.querySelector('input').checked = !!this.prefs.snap;
             this.gridToggle.querySelector('input').checked = !!this.prefs.grid;
             this.underlayOpacity.value = this.prefs.underlayOpacity;
@@ -424,9 +645,11 @@
             this.renderTypeButtons();
             if (document.activeElement != this.sceneCaption) {
                 this.sceneCaption.value = m.scene.caption;
+                requestAnimationFrame(() => autoGrow(this.sceneCaption, this.growRoom(this.sceneCaption)));
             }
             this.sceneCaption.placeholder = profile.scenePlaceholder;
             this.sceneLabel.textContent = profile.sceneLabel;
+            this.updateScenePreview();
             this.renderMeta();
             this.layoutStage();
             this.renderLayers();
@@ -456,52 +679,252 @@
         /** Renders the meta tag chips and the custom tag input. */
         renderMeta() {
             let profile = LE.getFormat(this.model.formatId);
-            let meta = this.model.scene.meta;
+            let scene = this.model.scene;
             this.metaChips.innerHTML = '';
-            this.metaChips.appendChild(el('span', { class: 'le-hint', text: 'Meta:' }));
-            let all = profile.metaSuggestions.slice();
-            for (let m of meta) {
-                if (!all.includes(m)) {
-                    all.push(m);
+            this.metaChips.appendChild(this.makeChipList({
+                key: 'scene-meta', label: 'Meta', values: scene.meta, suggestions: profile.metaSuggestions,
+                title: 'Medium or genre tags (summary.meta)', onChange: () => { this.renderMeta(); this.changed(); }
+            }));
+            this.metaChips.appendChild(this.makeChipList({
+                key: 'scene-palette', label: 'Palette', values: scene.palette, colors: true,
+                title: 'Main colours of the whole image (summary.palette), e.g. "warm ivory" or #1f4d3a', onChange: () => { this.renderMeta(); this.changed(); }
+            }));
+            if (profile.canvasOptions) {
+                this.metaChips.appendChild(this.makeCanvasField(profile));
+            }
+        }
+
+        /**
+         * An editable list of short strings shown as chips: meta tags, palettes, item tags.
+         * Suggestions are toggled on/off; other values have a ✕. Enter (or a comma) in the field adds values;
+         * with `colors`, chips show a swatch and a colour picker adds hex values.
+         */
+        makeChipList(opts) {
+            let values = opts.values;
+            let row = el('div', { class: 'le-chips', title: opts.title || '' });
+            row.appendChild(el('span', { class: 'le-hint le-chips-label', text: opts.label + ':' }));
+            let add = v => {
+                v = String(v).trim();
+                if (v && !values.includes(v)) {
+                    values.push(v);
+                }
+            };
+            let all = (opts.suggestions || []).slice();
+            for (let v of values) {
+                if (!all.includes(v)) {
+                    all.push(v);
                 }
             }
-            for (let m of all) {
-                let on = meta.includes(m);
-                this.metaChips.appendChild(el('button', {
-                    class: 'le-chip' + (on ? ' le-active' : ''),
+            for (let v of all) {
+                let on = values.includes(v);
+                let suggested = (opts.suggestions || []).includes(v);
+                let css = opts.colors ? LE.cssColor(v) : null;
+                let swatch = css ? el('span', { class: 'le-swatch', style: { background: css } }) : null;
+                row.appendChild(el('button', {
+                    class: 'le-chip' + (on ? ' le-active' : ''), title: suggested ? (on ? 'Remove' : 'Add') : 'Remove',
                     onclick: () => {
-                        let i = this.model.scene.meta.indexOf(m);
+                        let i = values.indexOf(v);
                         if (i == -1) {
-                            this.model.scene.meta.push(m);
+                            values.push(v);
                         }
                         else {
-                            this.model.scene.meta.splice(i, 1);
+                            values.splice(i, 1);
                         }
-                        this.renderMeta();
-                        this.changed();
+                        opts.onChange();
                     }
-                }, m));
+                }, [swatch, v, suggested ? null : el('span', { class: 'le-chip-x', text: ' ✕' })]));
             }
-            let add = el('input', {
-                class: 'le-chip-input', placeholder: '+ add', title: 'Add a custom meta tag, then press Enter',
+            let commit = () => {
+                input.value.split(',').forEach(add);
+                opts.onChange();
+                this.refocusChips(opts.key);
+            };
+            let ac = opts.colors ? this.makeColorAutocomplete(() => input, commit) : null;
+            let input = el('input', {
+                class: 'le-chip-input', placeholder: opts.colors ? '+ colour' : '+ add', 'data-chips': opts.key, autocomplete: 'off',
+                title: opts.colors ? 'Type a colour name (suggestions from the standard colour list) or a hex code, then Enter. Commas add several.' : 'Type, then press Enter (commas add several)',
+                oninput: () => ac && ac.update(),
+                onfocus: () => ac && ac.update(),
+                onblur: () => ac && ac.hide(),
                 onkeydown: e => {
-                    if (e.key == 'Enter' && add.value.trim()) {
-                        let v = add.value.trim();
-                        if (!this.model.scene.meta.includes(v)) {
-                            this.model.scene.meta.push(v);
-                        }
-                        this.renderMeta();
-                        this.changed();
+                    if (ac && ac.key(e)) {
+                        return;
+                    }
+                    if (e.key == 'Enter' && input.value.trim()) {
                         e.preventDefault();
+                        e.stopPropagation();
+                        commit();
                     }
                 }
             });
-            this.metaChips.appendChild(add);
+            row.appendChild(input);
+            if (opts.colors) {
+                row.appendChild(el('input', {
+                    type: 'color', class: 'le-color-pick', title: 'Pick a colour to add',
+                    onchange: e => { add(e.target.value); opts.onChange(); }
+                }));
+            }
+            return row;
+        }
+
+        /**
+         * Type-ahead for colour fields: suggests standard colour names (LE.COLOR_NAMES) with swatches for the text after
+         * the last comma. Arrows move, Enter or Tab picks, Esc closes the list (then Enter adds the typed text as is).
+         */
+        makeColorAutocomplete(getInput, commit) {
+            let list = null, hits = [], active = 0;
+            let term = () => {
+                let parts = getInput().value.split(',');
+                return parts[parts.length - 1].trim().toLowerCase();
+            };
+            let rank = (name, t) => {
+                let compact = name.replace(/ /g, '');
+                let tc = t.replace(/ /g, '').replace(/grey/g, 'gray');
+                if (name == t || compact == tc) {
+                    return 0;
+                }
+                if (name.startsWith(t) || compact.startsWith(tc)) {
+                    return 1;
+                }
+                if (name.includes(' ' + t)) {
+                    return 2;
+                }
+                return compact.includes(tc) ? 3 : -1;
+            };
+            let hide = () => {
+                if (list) {
+                    list.remove();
+                    list = null;
+                }
+                hits = [];
+            };
+            let pick = name => {
+                let input = getInput();
+                let parts = input.value.split(',');
+                parts[parts.length - 1] = name;
+                input.value = parts.join(',');
+                hide();
+                commit();
+            };
+            let render = () => {
+                let input = getInput();
+                if (!list) {
+                    list = el('div', { class: 'le-suggest', role: 'listbox' });
+                    this.root.appendChild(list);
+                }
+                list.innerHTML = '';
+                hits.forEach((name, i) => {
+                    list.appendChild(el('div', {
+                        class: 'le-suggest-item' + (i == active ? ' le-active' : ''), role: 'option',
+                        onpointerdown: e => { e.preventDefault(); pick(name); }
+                    }, [el('span', { class: 'le-swatch', style: { background: LE.cssColor(name) } }), name]));
+                });
+                // Fixed position from the field, so scrolling panels (inspector) never clip the list.
+                let r = input.getBoundingClientRect();
+                let below = window.innerHeight - r.bottom > 230 || r.top < 230;
+                list.style.left = `${Math.min(r.left, window.innerWidth - 220)}px`;
+                list.style.top = below ? `${r.bottom + 2}px` : '';
+                list.style.bottom = below ? '' : `${window.innerHeight - r.top + 2}px`;
+            };
+            return {
+                update: () => {
+                    let t = term();
+                    if (!t || t.startsWith('#')) {
+                        hide();
+                        return;
+                    }
+                    hits = LE.COLOR_NAMES.map(n => [n, rank(n, t)]).filter(x => x[1] >= 0)
+                        .sort((a, b) => a[1] - b[1] || a[0].length - b[0].length || a[0].localeCompare(b[0]))
+                        .slice(0, 8).map(x => x[0]);
+                    active = 0;
+                    if (!hits.length) {
+                        hide();
+                        return;
+                    }
+                    render();
+                },
+                hide: hide,
+                /** Handles a key in the field; returns true when the list used it. */
+                key: e => {
+                    if (!list || !hits.length) {
+                        return false;
+                    }
+                    if (e.key == 'ArrowDown' || e.key == 'ArrowUp') {
+                        active = (active + (e.key == 'ArrowDown' ? 1 : hits.length - 1)) % hits.length;
+                        render();
+                    }
+                    else if (e.key == 'Enter' || e.key == 'Tab') {
+                        pick(hits[active]);
+                    }
+                    else if (e.key == 'Escape') {
+                        hide();
+                    }
+                    else {
+                        return false;
+                    }
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return true;
+                }
+            };
+        }
+
+        /** Puts the cursor back in a chip list's field after it was re-rendered (to add several values in a row). */
+        refocusChips(key) {
+            let focus = () => {
+                let input = this.root.querySelector(`input[data-chips="${key}"]`);
+                if (input && document.activeElement != input) {
+                    input.focus();
+                }
+            };
+            // Right away (the list was re-rendered synchronously), and again after any deferred re-render.
+            focus();
+            requestAnimationFrame(focus);
+        }
+
+        /** summary.canvas: the official values in a dropdown, plus Custom… with a free text field. */
+        makeCanvasField(profile) {
+            let scene = this.model.scene;
+            let official = profile.canvasOptions.map(c => c.id);
+            let isCustom = !official.includes(scene.canvas);
+            let custom = el('input', {
+                class: 'le-input le-canvas-custom', value: isCustom ? scene.canvas : '', placeholder: 'custom value',
+                style: { display: isCustom ? '' : 'none' },
+                onchange: () => { scene.canvas = custom.value.trim() || 'single'; this.changed(); }
+            });
+            let select = el('select', {
+                class: 'le-select', title: 'summary.canvas: how the image is organised',
+                onchange: () => {
+                    if (select.value == '__custom') {
+                        custom.style.display = '';
+                        custom.focus();
+                        return;
+                    }
+                    custom.style.display = 'none';
+                    scene.canvas = select.value;
+                    this.changed();
+                }
+            });
+            for (let c of profile.canvasOptions) {
+                select.appendChild(el('option', { value: c.id, text: c.label, title: c.title }));
+            }
+            select.appendChild(el('option', { value: '__custom', text: 'Custom…' }));
+            select.value = isCustom ? '__custom' : scene.canvas;
+            return el('div', { class: 'le-chips' }, [el('span', { class: 'le-hint le-chips-label', text: 'Canvas:' }), select, custom]);
+        }
+
+        /** Turns touch multi-select mode on or off. */
+        setMultiMode(on) {
+            this.multiMode = !!on;
+            this.multiButton.classList.toggle('le-active', this.multiMode);
+            this.multiButton.setAttribute('aria-pressed', String(this.multiMode));
         }
 
         /** Scales the canvas to fit its area, then redraws the boxes. */
         layoutStage() {
             let wrap = this.stageWrap;
+            // On small screens the canvas area takes the canvas's aspect ratio (CSS), so it needs the current one.
+            this.root.style.setProperty('--le-ar', `${this.model.width} / ${this.model.height}`);
             let availW = Math.max(50, wrap.clientWidth - 24);
             let availH = Math.max(50, wrap.clientHeight - 24);
             let m = this.model;
@@ -541,7 +964,7 @@
                     box.appendChild(el('div', { class: 'le-box-caption', text: item.caption }));
                 }
                 else {
-                    box.appendChild(el('div', { class: 'le-box-caption le-empty', text: 'Double-click to describe' }));
+                    box.appendChild(el('div', { class: 'le-box-caption le-empty', text: this.lastPointerType == 'touch' ? 'Double-tap to describe' : 'Double-click to describe' }));
                 }
                 if (sel && this.selection.length == 1 && !item.locked) {
                     for (let dir of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
@@ -585,7 +1008,7 @@
 
         /** Layer click: Ctrl/Cmd toggles, Shift selects a range, plain click selects one. */
         onLayerClick(e, item, index) {
-            if (e.ctrlKey || e.metaKey) {
+            if (e.ctrlKey || e.metaKey || this.multiMode) {
                 this.toggleSelect(item.id);
             }
             else if (e.shiftKey && this.selectedId) {
@@ -612,7 +1035,7 @@
             if (!item) {
                 ins.appendChild(el('div', { class: 'le-panel-title', text: 'Inspector' }));
                 ins.appendChild(el('div', { class: 'le-help' }, [
-                    el('p', { text: 'Drag on the canvas to draw a box of the selected type, or click + Add.' }),
+                    el('p', { text: 'Drag on the canvas to draw a box of the selected type, or use + Add.' }),
                     el('table', { class: 'le-keys' }, [
                         ['T / O / C', 'Text / Object / Character type'],
                         ['N', 'Add a box of the selected type'],
@@ -629,6 +1052,15 @@
                         ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'],
                         ['Ctrl+Enter', this.host.canGenerate ? 'Generate' : this.host.applyLabel],
                         ['Esc', 'Deselect / leave a field']
+                    ].map(kv => el('tr', {}, [el('td', {}, [el('kbd', { text: kv[0] })]), el('td', { text: kv[1] })]))),
+                    // Shown instead of the key table on touch screens (see the CSS).
+                    el('table', { class: 'le-keys le-touch-help' }, [
+                        ['Drag', 'On empty canvas: draw a box'],
+                        ['Tap', 'Select a box, then drag it or its handles'],
+                        ['Double-tap', 'Edit a box on the canvas'],
+                        ['Multi', 'Tap boxes to select several; drag on empty canvas to select a rectangle'],
+                        ['+ Add', 'Add a box in a free spot (also when the canvas is full)'],
+                        ['⋯', 'Format, size, snapping and underlay (small screens)']
                     ].map(kv => el('tr', {}, [el('td', {}, [el('kbd', { text: kv[0] })]), el('td', { text: kv[1] })])))
                 ]));
                 return;
@@ -652,21 +1084,33 @@
             if (fields.includes('text')) {
                 ins.appendChild(el('div', { class: 'le-label', text: 'Text to render' }));
                 let ta = el('textarea', {
-                    class: 'le-textarea le-field-text', rows: 3, placeholder: profile.textPlaceholder,
-                    oninput: () => { item.text = ta.value; this.changed(true, { skipInspector: true }); },
+                    class: 'le-textarea le-autogrow le-field-text', rows: 3, placeholder: profile.textPlaceholder,
+                    oninput: () => { item.text = ta.value; autoGrow(ta); this.changed(true, { skipInspector: true }); },
                     onkeydown: e => this.fieldKeys(e, false)
                 });
                 ta.value = item.text;
                 ins.appendChild(ta);
+                ins.appendChild(this.makeGrip(ta, 'textH'));
             }
             ins.appendChild(el('div', { class: 'le-label', text: item.type == 'text' ? 'Caption (how the text looks)' : 'Caption' }));
             let cap = el('textarea', {
-                class: 'le-textarea le-field-caption', rows: 4, placeholder: profile.placeholder(item.type),
-                oninput: () => { item.caption = cap.value; this.changed(true, { skipInspector: true }); },
+                class: 'le-textarea le-autogrow le-field-caption', rows: 4, placeholder: profile.placeholder(item.type),
+                oninput: () => { item.caption = cap.value; autoGrow(cap); this.changed(true, { skipInspector: true }); },
                 onkeydown: e => this.fieldKeys(e, true)
             });
             cap.value = item.caption;
             ins.appendChild(cap);
+            ins.appendChild(this.makeGrip(cap, 'captionH'));
+            if (fields.includes('tags') || fields.includes('palette')) {
+                let rerender = () => { this.changed(); };
+                if (fields.includes('tags')) {
+                    ins.appendChild(this.makeChipList({ key: 'item-tags', label: 'Tags', values: item.tags, title: 'Short descriptors for this box (items[].tags), e.g. "vintage", "glossy"', onChange: rerender }));
+                }
+                if (fields.includes('palette')) {
+                    ins.appendChild(this.makeChipList({ key: 'item-palette', label: 'Palette', values: item.palette, colors: true, title: 'Colours of this box (items[].palette)', onChange: rerender }));
+                }
+            }
+            requestAnimationFrame(() => ins.querySelectorAll('.le-autogrow').forEach(autoGrow));
             ins.appendChild(el('div', { class: 'le-label', text: 'Position and size (px, from top-left)' }));
             let p = LE.itemPixels(this.model, item);
             let geo = el('div', { class: 'le-geo' });
@@ -874,13 +1318,23 @@
                 counts[issue.level]++;
                 this.issuesList.appendChild(el('div', {
                     class: `le-issue le-${issue.level}` + (issue.itemId ? ' le-clickable' : ''),
-                    onclick: issue.itemId ? () => this.select(issue.itemId) : null
+                    onclick: issue.itemId ? () => { this.closeMenu(); this.select(issue.itemId); } : null
                 }, [el('span', { class: 'le-issue-icon', text: issue.level == 'error' ? '✖' : issue.level == 'warning' ? '⚠' : 'ℹ' }), issue.message]));
             }
             if (!issues.length) {
                 this.issuesList.appendChild(el('div', { class: 'le-issue le-ok', text: '✔ No problems found.' }));
             }
             this.applyButton.classList.toggle('le-has-errors', counts.error > 0);
+            let parts = [];
+            for (let [level, word] of [['error', 'error'], ['warning', 'warning']]) {
+                if (counts[level]) {
+                    parts.push(`${counts[level]} ${word}${counts[level] == 1 ? '' : 's'}`);
+                }
+            }
+            let level = counts.error ? 'le-bad' : counts.warning ? 'le-warn' : 'le-ok';
+            this.checksButton.className = 'le-btn le-checks-btn ' + level;
+            this.checksButton.textContent = counts.error ? `✖ ${counts.error + counts.warning}` : counts.warning ? `⚠ ${counts.warning}` : '✔';
+            this.checksButton.title = 'Checks: ' + (parts.length ? parts.join(', ') : 'no problems') + (counts.info ? ` (${counts.info} note${counts.info == 1 ? '' : 's'})` : '');
         }
 
         /** Renders the thumbnails of generated results. */
@@ -1062,7 +1516,7 @@
             if (a == 'custom') {
                 return;
             }
-            let d = LE.dimsForAspect(a, this.prefs.targetMp);
+            let d = LE.dimsForAspect(a, this.prefs.baseSide);
             this.setSize(d.width, d.height);
         }
 
@@ -1226,9 +1680,9 @@
         }
 
         /** Opens a dropdown menu under `anchor` with the given entries. */
-        openMenu(anchor, entries) {
+        openMenu(anchor, entries, extraClass) {
             this.closeMenu();
-            let menu = el('div', { class: 'le-menu' });
+            let menu = el('div', { class: 'le-menu' + (extraClass ? ' ' + extraClass : '') });
             for (let entry of entries) {
                 if (entry == '-') {
                     menu.appendChild(el('div', { class: 'le-menu-sep' }));
@@ -1249,9 +1703,11 @@
             }
             let rect = anchor.getBoundingClientRect();
             let rootRect = this.root.getBoundingClientRect();
-            menu.style.left = `${rect.left - rootRect.left}px`;
-            menu.style.top = `${rect.bottom - rootRect.top + 4}px`;
             this.root.appendChild(menu);
+            // Keep the menu inside the editor on narrow screens; the scroll offsets matter when the editor scrolls (phones).
+            let left = Math.max(4, Math.min(rect.left - rootRect.left, this.root.clientWidth - menu.offsetWidth - 4));
+            menu.style.left = `${left + this.root.scrollLeft}px`;
+            menu.style.top = `${rect.bottom - rootRect.top + 4 + this.root.scrollTop}px`;
             this.menuEl = menu;
             this.menuCloser = e => {
                 if (!menu.contains(e.target) && e.target != anchor) {
@@ -1289,18 +1745,42 @@
         openOptionsMenu(e) {
             let m = this.model;
             let entries = [];
-            let check = (label, title, value, onChange) => el('label', { class: 'le-menu-check', title: title }, [
-                el('input', { type: 'checkbox', checked: value ? 'checked' : null, onchange: ev => onChange(ev.target.checked) }), label
-            ]);
-            if (m.formatId == 'moss') {
-                entries.push({ header: 'MOSS-Image' });
-                entries.push({ node: check('Character type', 'Adds a Character box type. The "character" label comes from ComfyUI\'s MOSS-Image Layout Prompt node, not the official MOSS spec.', m.options.characterType, v => { m.options.characterType = v; this.renderAll(); this.commit(); }) });
-                let canvasInput = el('input', { class: 'le-input', value: m.scene.canvas || 'single', onchange: ev => { m.scene.canvas = ev.target.value.trim() || 'single'; this.changed(); } });
-                entries.push({ node: el('label', { class: 'le-menu-check', title: 'summary.canvas value. Leave as "single" unless you know the model accepts another value.' }, ['Canvas mode ', canvasInput]) });
-            }
             entries.push({ header: 'Output' });
-            entries.push({ node: check('Compact JSON', 'One line, fewer tokens. Uncheck for indented JSON.', m.options.compactJson, v => { m.options.compactJson = v; this.changed(); }) });
+            let styleSelect = el('select', {
+                class: 'le-select', title: 'How the prompt JSON is laid out. The model reads them all the same; compact uses the fewest tokens.',
+                onchange: ev => { m.options.jsonStyle = ev.target.value; indentLabel.style.display = this.jsonUsesIndent() ? '' : 'none'; this.changed(); }
+            });
+            for (let st of LE.JSON_STYLES) {
+                styleSelect.appendChild(el('option', { value: st.id, text: st.label, title: st.title }));
+            }
+            styleSelect.value = m.options.jsonStyle;
+            let indentSelect = el('select', { class: 'le-select', onchange: ev => { m.options.jsonIndent = ev.target.value; this.changed(); } });
+            for (let [v, label] of [['2', '2 spaces'], ['4', '4 spaces'], ['tab', 'Tab']]) {
+                indentSelect.appendChild(el('option', { value: v, text: label }));
+            }
+            indentSelect.value = m.options.jsonIndent;
+            let indentLabel = el('label', { class: 'le-menu-check', title: 'Indent for the Hybrid and Pretty styles' }, ['Indent ', indentSelect]);
+            indentLabel.style.display = this.jsonUsesIndent() ? '' : 'none';
+            entries.push({ node: el('label', { class: 'le-menu-check' }, ['JSON style ', styleSelect]) });
+            entries.push({ node: el('div', { class: 'le-hint le-menu-note', text: 'Hybrid: one line per item, easy to read and edit.' }) });
+            entries.push({ node: indentLabel });
+            entries.push({ header: 'View' });
+            entries.push({ label: 'Reset panel sizes', action: () => this.resetPanels() });
             this.openMenu(e.currentTarget, entries);
+        }
+
+        /** Opens the list of checks under the toolbar badge. */
+        openChecksMenu(e) {
+            if (this.menuEl && this.menuEl.classList.contains('le-checks-menu')) {
+                this.closeMenu();
+                return;
+            }
+            this.openMenu(e.currentTarget, [{ header: 'Checks' }, { node: this.issuesList }], 'le-checks-menu');
+        }
+
+        /** Whether the chosen JSON style is multi-line (so the indent setting applies). */
+        jsonUsesIndent() {
+            return ['hybrid', 'pretty'].includes(this.model.options.jsonStyle);
         }
 
         /** Starts an empty layout with the same size and options. */
@@ -1623,9 +2103,11 @@
 
         /** Starts a canvas interaction: resize, move, Ctrl+click selection, rectangle selection, or drawing. */
         onStagePointerDown(e) {
-            if (e.button != 0) {
+            // Ignore other buttons, and extra fingers while one is already drawing or dragging.
+            if (e.button != 0 || !e.isPrimary || this.drag) {
                 return;
             }
+            this.lastPointerType = e.pointerType;
             this.closeMenu();
             if (isTypingTarget(document.activeElement)) {
                 document.activeElement.blur();
@@ -1639,7 +2121,7 @@
                 return;
             }
             e.preventDefault();
-            let ctrl = e.ctrlKey || e.metaKey;
+            let ctrl = e.ctrlKey || e.metaKey || this.multiMode;
             let hit = boxEl ? m.items.find(i => i.id == boxEl.dataset.id) : null;
             if (handle && hit && !ctrl) {
                 this.drag = { mode: 'resize', dir: handle.dataset.dir, id: hit.id, start: pt, orig: LE.itemPixels(m, hit) };
@@ -1663,7 +2145,9 @@
                     this.renderLayers();
                 }
                 this.drag = this.makeGroupMove(pt, e.altKey);
-                this.drag.clickedId = e.altKey ? null : hit.id;
+                if (this.drag) {
+                    this.drag.clickedId = e.altKey ? null : hit.id;
+                }
             }
             else if (ctrl) {
                 // Ctrl-drag on empty canvas: rectangle selection, added to the current one.
@@ -1815,6 +2299,20 @@
                 // Capture may already be gone.
             }
             this.showGuides(null, null);
+            if (d && !d.moved && d.clickedId && e.type == 'pointerup' && e.pointerType != 'mouse') {
+                // Touch has no reliable dblclick: a second tap on the same box edits it on the canvas.
+                let last = this.lastTap;
+                this.lastTap = { id: d.clickedId, time: e.timeStamp };
+                if (last && last.id == d.clickedId && e.timeStamp - last.time < DOUBLE_TAP_MS) {
+                    this.lastTap = null;
+                    let item = this.model.items.find(i => i.id == d.clickedId);
+                    if (item) {
+                        this.select(item.id);
+                        this.startInlineEdit(item);
+                    }
+                    return;
+                }
+            }
             if (d && !d.moved && d.mode == 'move' && d.clickedId && this.selection.length > 1) {
                 this.select(d.clickedId);
                 return;
@@ -1870,6 +2368,12 @@
         startInlineEdit(item) {
             let boxEl = this.boxesLayer.querySelector(`.le-box[data-id="${item.id}"]`);
             if (!boxEl) {
+                return;
+            }
+            let existing = boxEl.querySelector('.le-inline-edit');
+            if (existing) {
+                // A double-tap can also produce a dblclick: keep the editor that is already open.
+                existing.focus();
                 return;
             }
             let field = item.type == 'text' ? 'text' : 'caption';

@@ -18,6 +18,8 @@
     --le-c-text: #f5a524;
     --le-c-object: #3b9eff;
     --le-c-character: #e5579b;
+    --le-left-default: 210px;
+    --le-right-default: 290px;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -115,8 +117,8 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 210px minmax(0, 1fr) 290px;
-    gap: 6px;
+    grid-template-columns: var(--le-left-w, var(--le-left-default)) 6px minmax(0, 1fr) 6px var(--le-right-w, var(--le-right-default));
+    gap: 0;
 }
 .le-panel {
     background: var(--le-panel);
@@ -323,7 +325,7 @@
 /* bottom */
 .le-bottom {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 380px;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     flex: none;
 }
@@ -335,7 +337,21 @@
     min-width: 0;
 }
 .le-scene .le-label, .le-side .le-label { margin-top: 4px; }
-.le-side { max-height: 150px; overflow: auto; }
+.le-scene, .le-side { padding-top: 6px; }
+/* Scene caption and Checks: collapsible sections, one header line when closed. */
+.le-scene summary, .le-side summary { cursor: pointer; display: flex; align-items: baseline; gap: 6px; min-width: 0; list-style: none; }
+.le-scene summary::before, .le-side summary::before { content: '▸'; color: var(--le-text); font-size: 12px; transition: transform 0.15s; }
+.le-scene[open] summary::before, .le-side[open] summary::before { transform: rotate(90deg); }
+.le-scene summary::-webkit-details-marker, .le-side summary::-webkit-details-marker { display: none; }
+.le-scene summary .le-label, .le-side summary .le-label { margin: 0; }
+.le-side[open] summary { margin-bottom: 4px; }
+.le-checks-count { font-size: 12px; }
+.le-checks-count.le-bad { color: var(--le-danger); }
+.le-checks-count.le-warn { color: var(--le-warn); }
+.le-checks-count.le-ok { color: var(--le-ok); }
+.le-scene-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.le-scene[open] .le-scene-preview { display: none; }
+.le-side .le-issues { max-height: 150px; overflow: auto; }
 .le-json { grid-column: 1 / -1; padding-top: 6px; }
 .le-json summary { cursor: pointer; font-weight: 600; }
 .le-json .le-textarea { margin-top: 6px; }
@@ -410,7 +426,7 @@
     position: absolute;
     left: 50%;
     bottom: 16px;
-    transform: translate(-50%, 20px);
+    transform: translate(-50%, 12px);
     max-width: 70%;
     padding: 8px 14px;
     border-radius: 6px;
@@ -427,8 +443,8 @@
 .le-toast.le-bad { border-color: var(--le-danger); }
 
 @media (max-width: 1100px) {
-    .le-main { grid-template-columns: 170px minmax(0, 1fr) 240px; }
-    .le-bottom { grid-template-columns: 1fr; }
+    .le-root { --le-left-default: 170px; --le-right-default: 240px; }
+    .le-bottom { grid-template-columns: 1fr; gap: 6px; }
 }
 
 /* multi-select, alignment and add button */
@@ -439,4 +455,166 @@
     position: absolute;
     border: 1px dashed var(--le-emph);
     background: color-mix(in srgb, var(--le-emph) 12%, transparent);
+}
+
+/* ---------- touch and small screens ---------- */
+/* Touch-only and small-screen-only toolbar buttons, and the touch help. */
+.le-keys.le-touch-help { display: none; }
+@media (hover: none) {
+    .le-keys:not(.le-touch-help) { display: none; }
+    .le-keys.le-touch-help { display: table; }
+}
+.le-btn.le-more, .le-btn.le-multi { display: none; }
+.le-btn.le-active { background: color-mix(in srgb, var(--le-emph) 30%, var(--le-btn)); border-color: var(--le-emph); }
+
+/* Coarse pointers (fingers): bigger targets, and handles with a larger invisible hit area. */
+@media (pointer: coarse) {
+    /* No double-tap zoom on the controls: taps register right away. */
+    .le-root { touch-action: manipulation; }
+    .le-btn.le-multi { display: inline-flex; align-items: center; }
+    .le-btn, .le-root .le-select, .le-root .le-num, .le-root .le-input, .le-seg-btn { height: 34px; }
+    .le-btn.le-icon { width: 36px; }
+    .le-mini { width: 32px; height: 32px; font-size: 14px; }
+    .le-layer { padding: 6px 4px; }
+    .le-check input { width: 18px; height: 18px; }
+    .le-menu-item, .le-menu-side { padding: 10px 12px; }
+    .le-handle { width: 14px; height: 14px; border-width: 2px; }
+    .le-handle::before { content: ''; position: absolute; inset: -12px; }
+    .le-h-nw { left: -8px; top: -8px; }
+    .le-h-n { left: calc(50% - 7px); top: -8px; }
+    .le-h-ne { right: -8px; top: -8px; }
+    .le-h-e { right: -8px; top: calc(50% - 7px); }
+    .le-h-se { right: -8px; bottom: -8px; }
+    .le-h-s { left: calc(50% - 7px); bottom: -8px; }
+    .le-h-sw { left: -8px; bottom: -8px; }
+    .le-h-w { left: -8px; top: calc(50% - 7px); }
+    /* iOS zooms into any field under 16px when it gets focus. */
+    .le-root input, .le-root select, .le-root textarea, .le-root .le-textarea, .le-inline-edit { font-size: 16px; }
+    .le-mono { font-size: 14px; }
+}
+
+/* Tablet portrait and phones: the editor scrolls as one page, the canvas runs full width on top. */
+@media (max-width: 900px) {
+    .le-root { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+    .le-root > * { flex: none; }
+    .le-btn.le-more { display: inline-flex; align-items: center; justify-content: center; }
+    .le-btn.le-multi { display: inline-flex; align-items: center; }
+    .le-root:not(.le-tools-open) .le-secondary { display: none; }
+    .le-spacer { display: none; }
+    .le-group { flex-wrap: wrap; }
+    .le-main {
+        flex: none;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-areas: "center center" "inspector layers";
+        gap: 6px;
+    }
+    .le-main > .le-center { grid-area: center; }
+    .le-main > .le-inspector { grid-area: inspector; }
+    .le-main > .le-layers { grid-area: layers; max-height: max(50vh, 260px); }
+    .le-stage-wrap {
+        flex: none;
+        width: 100%;
+        aspect-ratio: var(--le-ar, 1 / 1);
+        min-height: 160px;
+        max-height: 70vh;
+        max-height: 70dvh;
+    }
+    .le-results-head { flex-wrap: wrap; }
+    .le-bottom { grid-template-columns: 1fr; }
+    .le-side .le-issues { max-height: none; }
+    .le-split { display: none; }
+    .le-main { min-height: 0; }
+    .le-main > .le-inspector { margin-bottom: 6px; }
+    .le-toast { position: fixed; max-width: calc(100vw - 32px); }
+    .le-menu { max-width: calc(100% - 8px); }
+}
+
+/* Phones: one column. */
+@media (max-width: 600px) {
+    .le-main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "center" "inspector" "layers"; }
+    .le-stage-wrap { max-height: 62vh; max-height: 62dvh; }
+    .le-progress { flex: 1; min-width: 60px; }
+    .le-gen-status { flex-basis: 100%; }
+}
+
+/* Phones in landscape: the canvas and the inspector side by side, so the canvas can use the full height. */
+@media (max-width: 900px) and (max-height: 500px) and (orientation: landscape) {
+    .le-main { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-areas: "center inspector" "layers layers"; }
+    .le-main > .le-inspector { max-height: 85vh; max-height: 85dvh; }
+    .le-stage-wrap { max-height: 85vh; max-height: 85dvh; }
+}
+
+/* ---------- resizable zones ---------- */
+.le-split { position: relative; touch-action: none; z-index: 2; }
+.le-split::after { content: ''; position: absolute; border-radius: 2px; background: var(--le-border); transition: background 0.15s; }
+.le-split-v { cursor: col-resize; }
+.le-split-v::after { top: 30%; bottom: 30%; left: 2px; width: 2px; }
+.le-split:hover::after, .le-split.le-active::after { background: var(--le-emph); }
+/* A wider invisible grab area for fingers. */
+@media (pointer: coarse) {
+    .le-split::before { content: ''; position: absolute; inset: -8px; }
+}
+
+/* Long prompts: caption fields grow with their text up to a cap, then scroll (the resize grip still works). */
+.le-textarea.le-autogrow { max-height: 50vh; }
+.le-textarea.le-scene-caption { max-height: 35vh; }
+.le-menu-note { padding: 0 8px 4px; max-width: 240px; }
+
+/* Drag bar under a text field (replaces the small native corner grip; works with touch). */
+.le-root .le-textarea { resize: none; }
+.le-grip { height: 10px; margin: -2px 0 0; cursor: row-resize; touch-action: none; position: relative; }
+.le-grip::after { content: ''; position: absolute; left: calc(50% - 18px); width: 36px; top: 3px; height: 3px; border-radius: 2px; background: var(--le-border); transition: background 0.15s; }
+.le-grip:hover::after, .le-grip.le-active::after { background: var(--le-emph); }
+@media (pointer: coarse) {
+    .le-grip { height: 18px; }
+    .le-grip::after { top: 7px; width: 48px; left: calc(50% - 24px); }
+}
+.le-root .le-textarea[data-manual-height] { max-height: none; }
+/* The canvas area keeps a minimum height (fields stop growing before that, see MIN_MAIN_PX).
+   If the window itself is too short, the whole editor scrolls instead of panels overlapping. */
+.le-root { overflow-y: auto; }
+.le-main { min-height: 240px; }
+/* Bars above the bottom fields on larger screens, below them on small screens (one scrolling column). */
+.le-grip.le-grip-above { margin: 0 0 -2px; }
+.le-grip.le-grip-stacked { display: none; }
+@media (max-width: 900px) {
+    .le-grip.le-grip-above { display: none; }
+    .le-grip.le-grip-stacked { display: block; }
+}
+/* A collapsed scene caption shrinks to its header line instead of matching the Checks panel's height. */
+.le-bottom { align-items: start; }
+/* Checks badge in the toolbar and its popup list. */
+.le-btn.le-checks-btn { font-weight: 600; min-width: 36px; }
+.le-btn.le-checks-btn.le-ok { color: var(--le-ok); }
+.le-btn.le-checks-btn.le-warn { color: var(--le-warn); border-color: var(--le-warn); }
+.le-btn.le-checks-btn.le-bad { color: var(--le-danger); border-color: var(--le-danger); }
+.le-menu.le-checks-menu { width: 360px; max-width: calc(100% - 8px); }
+.le-menu.le-checks-menu .le-issues { padding: 0 4px 4px; }
+/* Chip lists (meta, palette, tags) and the canvas field. */
+.le-chips-label { min-width: 52px; }
+.le-chip { display: inline-flex; align-items: center; gap: 4px; }
+.le-chip-x { opacity: 0.6; font-size: 10px; }
+.le-swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(127, 127, 127, 0.6); flex: none; }
+.le-color-pick { width: 26px; height: 22px; padding: 0; border: 1px solid var(--le-border); border-radius: 4px; background: none; cursor: pointer; }
+.le-chips .le-select { height: 24px; padding: 1px 6px; }
+.le-canvas-custom { width: 140px; height: 24px; }
+.le-inspector .le-chips { margin-top: 8px; }
+/* Colour name suggestions under a palette field. */
+.le-suggest {
+    position: fixed;
+    z-index: 70;
+    min-width: 200px;
+    max-height: 230px;
+    overflow: auto;
+    background: var(--popup-back, var(--le-panel));
+    border: 1px solid var(--le-border);
+    border-radius: 6px;
+    padding: 3px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+}
+.le-suggest-item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.le-suggest-item .le-swatch { width: 14px; height: 14px; }
+.le-suggest-item:hover, .le-suggest-item.le-active { background: color-mix(in srgb, var(--le-emph) 25%, transparent); }
+@media (pointer: coarse) {
+    .le-suggest-item { padding: 9px 10px; }
 }

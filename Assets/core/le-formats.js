@@ -15,6 +15,78 @@
         }
     };
 
+    /** JSON output styles offered in Options → Output. */
+    LE.JSON_STYLES = [
+        { id: 'compact', label: 'Compact', title: 'One line, no spaces. Fewest tokens.' },
+        { id: 'spaced', label: 'Compact, spaced', title: 'One line with a space after each colon and comma.' },
+        { id: 'hybrid', label: 'Hybrid', title: 'One line per short object (the summary, each item); lists of objects are split over lines.' },
+        { id: 'pretty', label: 'Pretty', title: 'Fully indented: one value per line.' }
+    ];
+
+    /** True for a value that the hybrid style always keeps on one line: a primitive, or an array of primitives. */
+    function isFlat(v) {
+        if (v === null || typeof v != 'object') {
+            return true;
+        }
+        return Array.isArray(v) && v.every(x => x === null || typeof x != 'object');
+    }
+
+    /** One-line JSON with a space after colons and commas. */
+    function spacedJson(v) {
+        if (v === null || typeof v != 'object') {
+            return JSON.stringify(v);
+        }
+        if (Array.isArray(v)) {
+            return `[${v.map(spacedJson).join(', ')}]`;
+        }
+        let keys = Object.keys(v).filter(k => v[k] !== undefined);
+        return `{${keys.map(k => `${JSON.stringify(k)}: ${spacedJson(v[k])}`).join(', ')}}`;
+    }
+
+    /**
+     * Hybrid style: objects whose values are all flat (strings, numbers, arrays of those) stay on one line,
+     * anything holding objects is split, one entry per line. A MOSS layout reads as one line per item.
+     */
+    function hybridJson(v, indent, depth) {
+        let leaf = isFlat(v) || (!Array.isArray(v) && Object.values(v).every(isFlat));
+        if (leaf) {
+            return spacedJson(v);
+        }
+        let pad = indent.repeat(depth + 1);
+        let end = indent.repeat(depth);
+        if (Array.isArray(v)) {
+            if (!v.length) {
+                return '[]';
+            }
+            return `[\n${v.map(x => pad + hybridJson(x, indent, depth + 1)).join(',\n')}\n${end}]`;
+        }
+        let keys = Object.keys(v).filter(k => v[k] !== undefined);
+        if (!keys.length) {
+            return '{}';
+        }
+        return `{\n${keys.map(k => `${pad}${JSON.stringify(k)}: ${hybridJson(v[k], indent, depth + 1)}`).join(',\n')}\n${end}}`;
+    }
+
+    /** Serializes a value in one of the LE.JSON_STYLES; indent is '2', '4' or 'tab'. */
+    LE.formatJson = function (value, style, indent) {
+        let ind = indent == 'tab' ? '\t' : ' '.repeat(parseInt(indent) || 2);
+        switch (style) {
+            case 'spaced':
+                return spacedJson(value);
+            case 'hybrid':
+                return hybridJson(value, ind, 0);
+            case 'pretty':
+                return JSON.stringify(value, null, ind);
+            default:
+                return JSON.stringify(value);
+        }
+    };
+
+    /** Nonempty trimmed strings from a list (MOSS rejects empty strings in meta, tags and palette). */
+    function cleanList(list) {
+        return Array.isArray(list) ? list.map(v => String(v).trim()).filter(v => v) : [];
+    }
+
     LE.getFormat = function (id) {
         return LE.formats[id] || LE.formats[LE.formatOrder[0]];
     };
@@ -44,7 +116,14 @@
     let MOSS_TYPES = [
         { id: 'text', label: 'Text', key: 't' },
         { id: 'object', label: 'Object', key: 'o' },
-        { id: 'character', label: 'Character', key: 'c', optional: true }
+        { id: 'character', label: 'Character', key: 'c' }
+    ];
+
+    /** Official summary.canvas values (MOSS-Image prompt-enhancer skill, references/layout.md). */
+    let MOSS_CANVAS = [
+        { id: 'single', label: 'single', title: 'One image' },
+        { id: 'multi_panel', label: 'multi_panel', title: 'Several panels, e.g. a comic page or a before/after' },
+        { id: 'collage', label: 'collage', title: 'Several pictures combined, e.g. a mood board' }
     ];
 
     let moss = {
@@ -57,14 +136,16 @@
         hasCanvasField: true,
         compatClasses: ['moss-image'],
 
-        /** Element types offered by this format; Character only when enabled in the options. */
+        /** Element types offered by this format (object, character and text are all official labels). */
         types(model) {
-            return MOSS_TYPES.filter(t => !t.optional || model.options.characterType);
+            return MOSS_TYPES;
         },
+
+        canvasOptions: MOSS_CANVAS,
 
         /** Fields the inspector shows for a box of the given type. */
         itemFields(type) {
-            return type == 'text' ? ['caption', 'text'] : ['caption'];
+            return type == 'text' ? ['caption', 'text', 'tags', 'palette'] : ['caption', 'tags', 'palette'];
         },
 
         /** Example caption shown in an empty caption field, per type. */
@@ -82,9 +163,6 @@
 
         /** Label written to the prompt for an item (Character falls back to Object when disabled). */
         typeForExport(model, item) {
-            if (item.type == 'character' && !model.options.characterType) {
-                return 'object';
-            }
             return item.type;
         },
 
@@ -93,6 +171,10 @@
             let issues = [];
             if (!model.scene.caption.trim()) {
                 issues.push({ level: 'warning', message: 'The scene caption is empty. MOSS-Image reads it as the description of the whole image.' });
+            }
+            let canvas = model.scene.canvas || 'single';
+            if (!MOSS_CANVAS.some(c => c.id == canvas)) {
+                issues.push({ level: 'info', message: `Canvas "${canvas}" is not one of the official values (single, multi_panel, collage).` });
             }
             return issues;
         },
@@ -107,6 +189,10 @@
             }
             summary.canvas = model.scene.canvas || 'single';
             summary.caption = model.scene.caption.trim();
+            let palette = cleanList(model.scene.palette);
+            if (palette.length) {
+                summary.palette = palette;
+            }
             let items = [];
             for (let item of model.items) {
                 if (!item.visible) {
@@ -124,6 +210,13 @@
                     Math.round(p.y2 - halfH),
                     Math.round(p.x2 - halfW)
                 ];
+                // Optional fields go last, in the order the official guidance lists them.
+                for (let k of ['tags', 'palette']) {
+                    let list = cleanList(item[k]);
+                    if (list.length) {
+                        out[k] = list;
+                    }
+                }
                 items.push(out);
             }
             return {
@@ -134,10 +227,9 @@
             };
         },
 
-        /** The prompt string: the layout object as compact or indented JSON. */
+        /** The prompt string: the layout object as JSON, in the style chosen in Options → Output. */
         exportPrompt(model) {
-            let obj = this.exportObject(model);
-            return model.options.compactJson ? JSON.stringify(obj) : JSON.stringify(obj, null, 2);
+            return LE.formatJson(this.exportObject(model), model.options.jsonStyle, model.options.jsonIndent);
         },
 
         /** True when the string looks like a MOSS layout prompt. */
@@ -165,6 +257,12 @@
             model.scene.caption = typeof summary.caption == 'string' ? summary.caption : '';
             model.scene.meta = Array.isArray(summary.meta) ? summary.meta.map(String) : [];
             model.scene.canvas = typeof summary.canvas == 'string' ? summary.canvas : 'single';
+            model.scene.palette = cleanList(summary.palette);
+            // An official pixel draft (prompt-enhancer skill) carries its own canvas size.
+            if (Number.isInteger(obj.width) && Number.isInteger(obj.height) && obj.width > 0 && obj.height > 0) {
+                model.width = LE.round16(obj.width);
+                model.height = LE.round16(obj.height);
+            }
             let format = (obj.bbox_format || 'yxyx').toLowerCase();
             let space = (obj.bbox_coord_space || 'abs_centralized').toLowerCase();
             if (format != 'yxyx' && format != 'xyxy') {
@@ -203,12 +301,11 @@
                     notes.push(`Unknown label "${raw.label}" imported as Object.`);
                     label = 'object';
                 }
-                if (label == 'character') {
-                    model.options.characterType = true;
-                }
                 let item = LE.newItem(label, 0, 0, 0, 0);
                 item.caption = typeof raw.caption == 'string' ? raw.caption : '';
                 item.text = typeof raw.text == 'string' ? raw.text : '';
+                item.tags = cleanList(raw.tags);
+                item.palette = cleanList(raw.palette);
                 LE.setItemPixels(model, item, Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
                 model.items.push(item);
             }

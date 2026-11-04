@@ -9,6 +9,7 @@
     background: rgba(0, 0, 0, 0.55);
 }
 .le-swarm-dialog {
+    box-sizing: border-box;
     width: 94vw;
     height: 92vh;
     background: var(--background, #18181b);
@@ -26,3 +27,15 @@
 }
 .le-swarm-editor { flex: 1; min-width: 0; min-height: 0; }
 .le-swarm-open { white-space: nowrap; }
+
+/* Phones and small tablets: the editor takes the whole screen. */
+@media (max-width: 900px), (max-height: 600px) {
+    .le-swarm-dialog, .le-swarm-dialog.le-max {
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        border-radius: 0;
+        border: none;
+        padding: 4px;
+    }
+}

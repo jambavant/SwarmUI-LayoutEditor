@@ -36,7 +36,7 @@ Opening the editor when the prompt already holds a MOSS layout (from an LLM, Com
 
 | Key | Action |
 | --- | --- |
-| T / O / C | Type for new boxes (C needs Options → Character type) |
+| T / O / C | Type for new boxes: Text, Object, Character |
 | N or **+ Add** | Add a box of the selected type in a free spot |
 | Drag | Draw a box; drag a box to move it, its handles to resize |
 | Shift-drag | Draw over existing boxes (or lock the box below) |
@@ -56,10 +56,13 @@ Opening the editor when the prompt already holds a MOSS layout (from an LLM, Com
 
 ### Features
 
+- Aspect presets matching SwarmUI's resolutions (1024 → 1216×832 for 3:2, 832×1216 for 2:3, …), at ≈1, ≈1.6 or ≈2 MP.
+- JSON style for the prompt (Options → Output): Compact, Compact spaced, Hybrid (one line per item) or Pretty, with a choice of indent.
+- Resizable zones: drag the dividers between the panels and the bars on the text fields, including the prompt JSON (double-click to reset, or Options → Reset panel sizes). The scene caption and Prompt JSON sections collapse to one line each. Works on phones and tablets too, with touch controls.
 - Snapping to canvas edges and center, other boxes' edges and centers, and a 16 px grid.
 - Multi-selection: move together, change type, align, space evenly, center on canvas, match width/height, lock, hide, delete.
 - Layers panel: drag to reorder (order = order of `items` in the prompt), hide (not exported), lock.
-- Live checks:
+- Live checks (the ✔ / ⚠ badge in the toolbar; click it for the list):
   - boxes outside the canvas, empty captions, text boxes with no text
   - text likely too small to render legibly, more than about 12 boxes
   - resolution not a multiple of 16, or outside 0.25–4 MP
@@ -82,7 +85,7 @@ Per the [MOSS-Image user guide](https://github.com/OpenMOSS/MOSS-Image/blob/main
 
 `bbox` is `[y_min, x_min, y_max, x_max]` in pixels, with the origin at the canvas center. The generation width and height must match the canvas size, which Apply and Generate handle in Swarm.
 
-The optional **Character** type writes `"label":"character"`. That label comes from ComfyUI's MOSS-Image Layout Prompt node, not the official spec, so it is off by default.
+The labels `object`, `character` and `text`, the optional `summary.palette`, `items[].tags` and `items[].palette`, and the `summary.canvas` values `single`, `multi_panel` and `collage` follow the official [MOSS-Image prompt-enhancer guidance](https://github.com/OpenMOSS/MOSS-Image/tree/main/skills/moss-image-prompt-enhancer). With the Compact style, the prompt is identical to what its `compile_prompt.py` produces. The editor also loads that skill's pixel drafts (`"bbox_coord_space":"abs"`, `"bbox_format":"xyxy"`, with `width` and `height`) and takes the canvas size from them.
 
 ## How it integrates with SwarmUI
 

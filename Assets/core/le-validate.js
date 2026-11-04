@@ -27,7 +27,7 @@
         if (mp < 0.25 || mp > 4) {
             issues.push({ level: 'error', message: `${mp.toFixed(2)} MP is outside the 0.25–4 MP range the model supports.` });
         }
-        else if (mp < 0.95 || mp > 2.1) {
+        else if (mp < 0.9 || mp > 2.1) {
             issues.push({ level: 'info', message: `${mp.toFixed(2)} MP: 1–2 MP is recommended.` });
         }
         let visible = model.items.filter(i => i.visible);
